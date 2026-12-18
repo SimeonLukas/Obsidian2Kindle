@@ -6,8 +6,83 @@ ini_set('display_errors', '1');
 header('Content-Type: text/html; charset=utf-8');
 
 // Settings
-$BACKGROUND = "https://source.unsplash.com/random/1920x1080";
 $CLEANUP = true; // remove .epub files after the end of the day
+
+// Random Unsplash background for the start page.
+// The old keyless service source.unsplash.com was shut down (503), so this
+// uses the official Unsplash API (GET https://api.unsplash.com/photos/random)
+// when an access key is configured via the UNSPLASH_ACCESS_KEY environment
+// variable. The key stays server-side; the returned images.unsplash.com URL
+// is hotlinked as required by the Unsplash API guidelines, and photographer
+// + Unsplash are credited below the form. To stay well inside the demo rate
+// limit (50 requests/hour), one API call fetches a pool of 30 photos that is
+// cached for an hour; each page load picks a random photo from the pool.
+// Without a key (or if the API is unreachable) a small built-in pool of
+// Unsplash photos is used, so the background always works.
+function unsplashBackground()
+{
+    $fallback = [
+        'https://images.unsplash.com/photo-1507842217343-583bb7270b66?auto=format&fit=crop&w=1920&q=80',
+        'https://images.unsplash.com/photo-1481627834876-b7833e8f5570?auto=format&fit=crop&w=1920&q=80',
+        'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=1920&q=80',
+        'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=80',
+        'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1920&q=80',
+    ];
+    $credit = 'Background photo via <a href="https://unsplash.com/?utm_source=md2epub&utm_medium=referral" target="_blank" rel="noopener">Unsplash</a>';
+
+    $accessKey = getenv('UNSPLASH_ACCESS_KEY') ?: getenv('UNSPLASH_API_KEY');
+    if (!$accessKey) {
+        return [$fallback[array_rand($fallback)], $credit];
+    }
+
+    $cacheFile = sys_get_temp_dir() . '/md2epub-unsplash-pool.json';
+    $pool = null;
+    if (is_readable($cacheFile) && filemtime($cacheFile) > time() - 3600) {
+        $pool = json_decode(file_get_contents($cacheFile), true);
+    }
+    if (!is_array($pool) || empty($pool)) {
+        $query = getenv('UNSPLASH_QUERY') ?: 'books reading library';
+        $url = 'https://api.unsplash.com/photos/random?count=30&orientation=landscape&content_filter=high&query=' . urlencode($query);
+        $context = stream_context_create([
+            'http' => [
+                'timeout' => 3,
+                'ignore_errors' => true,
+                'header' => "Authorization: Client-ID $accessKey\r\nAccept-Version: v1\r\n",
+            ],
+        ]);
+        $response = @file_get_contents($url, false, $context);
+        $photos = $response ? json_decode($response, true) : null;
+        if (is_array($photos)) {
+            $pool = [];
+            foreach ($photos as $photo) {
+                if (!empty($photo['urls']['regular'])) {
+                    // Hotlink the API URL (keeps the ixid parameter), just wider.
+                    $img = $photo['urls']['regular'];
+                    $img = preg_replace('/([?&])w=\d+/', '$1w=1920', $img);
+                    if (strpos($img, 'w=') === false) {
+                        $img .= (strpos($img, '?') === false ? '?' : '&') . 'w=1920';
+                    }
+                    $pool[] = [
+                        'url' => $img,
+                        'photographer' => $photo['user']['name'] ?? 'Unknown',
+                        'profile' => $photo['user']['links']['html'] ?? 'https://unsplash.com',
+                    ];
+                }
+            }
+            if (!empty($pool)) {
+                @file_put_contents($cacheFile, json_encode($pool), LOCK_EX);
+            }
+        }
+    }
+    if (is_array($pool) && !empty($pool)) {
+        $photo = $pool[array_rand($pool)];
+        $credit = 'Photo by <a href="' . htmlspecialchars($photo['profile'], ENT_QUOTES) . '?utm_source=md2epub&utm_medium=referral" target="_blank" rel="noopener">'
+            . htmlspecialchars($photo['photographer']) . '</a> on '
+            . '<a href="https://unsplash.com/?utm_source=md2epub&utm_medium=referral" target="_blank" rel="noopener">Unsplash</a>';
+        return [$photo['url'], $credit];
+    }
+    return [$fallback[array_rand($fallback)], $credit];
+}
 
 //Script
 //Cleanup
@@ -23,7 +98,8 @@ if ($CLEANUP) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-    echo "<html style = \"background-image: url(" . $BACKGROUND . "); background-size: cover;\">";
+    list($backgroundUrl, $backgroundCredit) = unsplashBackground();
+    echo "<html style = \"background-image: url(&quot;" . htmlspecialchars($backgroundUrl, ENT_QUOTES) . "&quot;); background-size: cover; background-position: center; background-attachment: fixed; min-height: 100%;\">";
     echo "<head>";
     echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
     echo "<link rel=\"stylesheet\" href=\"/css/index.css\">";
@@ -67,7 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     echo "<hr><br>";
     echo "<a class=\"button\" href=\"https://github.com/SimeonLukas/Obsidian2Kindle\">View on GitHub</a> <a class=\"button error\" href=\"https://github.com/SimeonLukas/Obsidian2Kindle/issues\">Report an Issue</a> ";
     echo '<a class="button success" href="https://www.buymeacoffee.com/simeonlukas" target="_blank" >Buy me a ☕</a><br><br>';
-    echo '<p style="text-align: right;"><small style="color: #9e9e9e; font-family: monospace;">Made with ❤️ by <a href="https://github.com/SimeonLukas" target="_blank">Simeon</a></small></p>';
+    echo '<p style="text-align: right;"><small style="color: #9e9e9e; font-family: monospace;">' . $backgroundCredit . ' · Made with ❤️ by <a href="https://github.com/SimeonLukas" target="_blank">Simeon</a></small></p>';
     echo "<br></body>";
     die;
 

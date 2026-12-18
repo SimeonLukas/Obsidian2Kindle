@@ -1,0 +1,7 @@
+.git
+.DS_Store
+epubs/*.epub
+temp_folder/*
+!temp_folder/you need this folder.txt
+uploads/*
+!uploads/you need this folder.txt
